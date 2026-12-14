@@ -1,3 +1,4 @@
+import {sharePayload,loadPayload,validateBooking,receipt,parseReceipt} from './signup.mjs';
 import {pananTemplate} from './recruitment.mjs';
 import {iso, metrics, archive, monthDays, dueFor} from './workbench.mjs';
 
@@ -38,7 +39,15 @@ try { events=JSON.parse(localStorage.getItem(key)) || seed; } catch { events=see
 const app=document.querySelector('#app');
 let page='today', month=today.slice(0,7), selected=today, activeId=events[0].id, tab='overview', filter='all', profileType='people', draft=null, draftImage=null, prefill=null;
 const linked = new URLSearchParams(location.search).get('activity');
-if(linked && events.some(e=>e.id===linked)){page='event';activeId=linked;tab='public';}
+const shared = location.hash.startsWith('#join=');
+const guestMode=shared||linked!==null;
+let visitor=null;
+if(guestMode){
+  document.body.classList.add('visitor');
+  try {
+    visitor=shared?await loadPayload(location.hash.slice(6)):events.find(e=>e.id===linked);
+  } catch {visitor=null;}
+}
 let timeout;
 function notify(text){ const target=document.querySelector('#toast'); target.textContent=text; clearTimeout(timeout); timeout=setTimeout(()=>target.textContent='',3300); }
 function save(){ try { localStorage.setItem(key,JSON.stringify(events)); } catch { notify('当前变更已保留在页面，浏览器存储空间不足。'); } }
@@ -115,7 +124,8 @@ function bookings(e,checkin){
   ]);
   return `<div class="stats">${stat('报名车辆',m.cars+' 台')}${stat('报名人数',m.people+' 人')}${stat('实到车辆',m.arrivedCars+' 台')}${stat('实到人数',m.arrived+' 人')}</div>
   <section class="panel"><div class="between sectionTitle"><h2>${checkin?'现场点名':'报名名单'}</h2><div class="row">${checkin?btn(filter==='missing'?'显示全部':'只看未齐','data-filter="toggle"'):btn('去报名页','data-tab-button="public"')}</div></div>
-  ${rows.length?table(['联系人','车辆','报名时间','报名','到场','操作'],rows):empty('此列表暂无车辆。')}</section>`;
+  ${!checkin&&e.status==='published'?`<details class="sectionTitle"><summary>导入车友报名回执</summary><form class="signup" data-form="import"><textarea name="reply" required placeholder="粘贴车友私发的完整报名回执"></textarea><p role="alert"></p><button class="btn primary">核对并导入</button></form></details>`:''}
+  ${rows.length?table(['联系人' ,'车辆','报名时间','报名','到场','操作'],rows):empty('此列表暂无车辆。')}</section>`;
 }
 function settlement(e){
   const m=metrics(e);
@@ -124,15 +134,89 @@ function settlement(e){
   ${e.status==='done'?'<p class="section muted">已归档</p>':`<form class="section" data-form="settle"><div class="fieldGrid"><label>场次支出（元）<input name="expense" type="number" min="0" step=".01" required value="${e.expense/100}"></label><label class="wide">行后回顾<textarea name="recap">${esc(e.recap)}</textarea></label></div><div class="row"><button name="mode" value="record" class="btn primary">按实到确认实收</button><button name="mode" value="finish" class="btn">确认实收并结束活动</button></div></form>`}
   ${e.status==='done'&&e.recap?`<div class="section"><h3>行后回顾</h3><p>${esc(e.recap)}</p></div>`:''}</section>`;
 }
-function publicPage(e){
-  return overview(e)+`<section class="panel section"><h2 class="sectionTitle">活动报名</h2><p class="muted">${metrics(e).cars} / ${e.limit} 台车 · ${metrics(e).people}${e.peopleLimit?` / ${e.peopleLimit}`:''} 人</p>${e.status==='done'?empty('本场已结束。'):`<form data-form="join"><div class="fieldGrid"><label>报名人<input name="name" required maxlength="30"></label><label>车型<input name="vehicle" required maxlength="40"></label><label>车牌或车队编号<input name="plate" required maxlength="24"></label><label>人数（含驾驶员）<input name="people" type="number" min="1" max="8" value="2" required></label>${e.childFree?'<label>低于 1.4 米儿童人数<input name="freeChildren" type="number" min="0" max="7" value="0"></label>':''}</div><label class="section">同行者姓名（选填，用逗号分隔）<input name="guests" maxlength="160"></label><div class="row"><button class="btn primary">提交报名</button></div></form>`}</section>`;
+function publicPage(e) {
+  const m=metrics(e);
+  const full=m.cars>=e.limit || (e.peopleLimit && m.people>=e.peopleLimit);
+  const quota=visitor ? '限 '+e.limit+' 台车'+(e.peopleLimit?' / '+e.peopleLimit+' 人':'')+' · 待领队确认' :
+    `剩余 ${e.limit-m.cars} 台车${e.peopleLimit?' · '+(e.peopleLimit-m.people)+' 人位':''}`;
+  const details=`<section class="panel section"><h2>路线介绍</h2><p>${esc(e.desc)}</p>
+    <details open><summary>行程安排</summary>${itinerary(e.plan)}</details></section>${recruitmentDetails(e)}`;
+  if(e.status==='done'||full)return empty(e.status==='done'?'本场已结束。':'名额已满，请联系领队。')+details;
+  return `<div class="signup-bar"><div><strong>${money(e.fee)} / 人</strong><small>${quota}</small></div>
+    ${btn(visitor?'填写报名':'现场补录','data-start="true"','primary')}</div>
+    ${details}
+    <form class="panel section signup" data-form="join">
+      <h2>${visitor?'填写报名':'领队代报名'}</h2>
+      <p class="muted">${visitor?'请将回执私发给领队，等待确认。':'提交后直接加入这台设备上的车单。'}</p>
+      <label>报名人昵称<input name="name" required maxlength="30" placeholder="方便领队在群里找到你"></label>
+      <div class="fieldGrid"><label>车型<input name="vehicle" required maxlength="40" placeholder="如 坦克 300"></label>
+      <label>车队编号或车牌<input name="plate" required maxlength="24" placeholder="优先填车队编号"></label></div>
+      <label>车上总人数（含司机和儿童）<input name="people" type="number" inputmode="numeric" min="1" max="8" value="2" required></label>
+      ${e.childFree?'<label>其中身高低于 1.4 米的儿童<input name="freeChildren" type="number" inputmode="numeric" min="0" max="7" value="0" required></label>':''}
+      <label>同行者昵称（选填）<input name="guests" maxlength="160" placeholder="多人用逗号分开"></label>
+      <output id="quote">预计费用 ${money(e.fee*2)} · 现场按实到计费</output>
+      <p role="alert"></p><button class="btn primary">核对报名信息</button>
+    </form>`;
 }
+
+function addEntry(e,entry) {
+  validateBooking(e,entry);
+  const record={...entry,id:crypto.randomUUID(),present:[],arrived:0,paid:0,freeArrived:0,at:new Date().toLocaleString('zh-CN',{hour12:false})};
+  e.bookings.push(record);
+  try {localStorage.setItem(key,JSON.stringify(events));}
+  catch {
+    e.bookings.pop();
+    throw Error('浏览器存储空间不足，报名尚未保存。请释放空间后重试。');
+  }
+}
+function reviewEntry(e,entry,form) {
+  validateBooking(e,entry);
+  const dialog=document.createElement('dialog');
+  dialog.innerHTML=`<h2>核对报名信息</h2><p>${esc(e.title)}</p><p>${esc(e.date)} · ${esc(e.time)} 集合</p>
+    <p>${esc(entry.name)} · ${esc(entry.vehicle)} · ${esc(entry.plate)}</p>
+    <p>${entry.people} 人，其中 ${entry.freeChildren} 人免票</p>
+    <strong>预计费用 ${money((entry.people-entry.freeChildren)*e.fee)}</strong>
+    <p role="alert"></p><div class="row">${btn('返回修改','data-back')}${btn(visitor?'生成回执':'确认加入名单','data-commit','primary')}</div>`;
+  document.body.append(dialog);
+  dialog.onclose=()=>dialog.remove();
+  dialog.querySelector('[data-back]').onclick=()=>dialog.close();
+  dialog.querySelector('[data-commit]').onclick=()=>{
+    try {
+      if(visitor) {
+        form.innerHTML=`<h2>回执已生成，等待领队收取</h2><p>复制下方回执，私发给领队。领队确认后才算报名成功。</p>
+          <textarea readonly aria-label="报名回执"></textarea>${btn('复制回执','data-copy-receipt','primary')}`;
+        const area=form.querySelector('textarea');
+        area.value=receipt(e,entry);
+        form.querySelector('button').onclick=()=>copyText(area.value,'回执已复制，请私发给领队');
+        form.scrollIntoView({block:'center'});
+      } else {
+        addEntry(e,entry);
+        tab='bookings';render();window.scrollTo(0,0);notify('已加入报名名单。');
+      }
+      dialog.close();
+    } catch(error){dialog.querySelector('[role=alert]').textContent=error.message;}
+  };
+  dialog.showModal();
+}
+async function copyText(text,message) {
+  try {await navigator.clipboard.writeText(text);notify(message);}
+  catch {prompt('请复制以下内容',text);}
+}
+app.addEventListener('input',ev=>{
+  const form=ev.target.form;
+  if(form?.dataset.form!=='join')return;
+  const e=visitor||events.find(item=>item.id===activeId);
+  const people=Number(form.elements.people.value);
+  const free=Number(form.elements.freeChildren?.value||0);
+  form.querySelector('#quote').textContent=people>free && people<=8 && free>=0?
+    `预计费用 ${money((people-free)*e.fee)} · 现场按实到计费`:'请核对人数';
+});
 const tabs=[['overview','活动概览'],['public','招募报名页'],['bookings','报名名单'],['checkin','现场点名'],['settlement','收款与回顾']];
 function eventPage(){
   const e=events.find(item=>item.id===activeId);
   if(!e)return empty('活动不存在。');
   return `<div class="back row">${btn('‹ 活动日历','data-page="calendar"')}${e.status!=='done'?btn('编辑活动','data-edit="true"'):''}</div>${cover(e)}
-  <div class="row section">${btn('复制招募链接','data-share="true"')}</div><div class="tabs" aria-label="活动管理">${tabs.map(([id,label])=>btn(label,`data-tab-button="${id}" ${id===tab?'aria-current="page"':''}`)).join('')}</div>`+
+  <div class="row section">${btn('复制招募链接','data-share="true"') + '<small>分享当前安排，车友回执需在报名名单中导入。</small>'}</div><div class="tabs" aria-label="活动管理">${tabs.map(([id,label])=>btn(label,`data-tab-button="${id}" ${id===tab?'aria-current="page"':''}`)).join('')}</div>`+
   ({overview,public:publicPage,bookings:e=>bookings(e,false),checkin:e=>bookings(e,true),settlement}[tab](e));
 }
 function editor(){
@@ -169,6 +253,10 @@ function reports(){
   <section class="panel"><h2 class="sectionTitle">分场实收</h2><div class="bars">${list.map(e=>`<div><div class="between"><span>${esc(e.title)}</span>${btn(money(metrics(e).income),`data-event="${e.id}" data-tab="settlement"`)}</div><div class="bar" aria-hidden="true"><i style="width:${100*metrics(e).income/max}%"></i></div><small>${e.date} · 支出 ${money(e.expense)} · ${metrics(e).arrivedCars}/${metrics(e).cars} 台实到</small></div>`).join('')||empty('本月暂无活动。')}</div></section>`;
 }
 function render(){
+  if(guestMode){
+    app.innerHTML=visitor?`<div class="top"><strong>下道点 · 车友报名</strong></div>${cover(visitor)}${publicPage(visitor)}`:empty('招募链接不完整或已失效，请向领队索取最新链接。');
+    return;
+  }
   navigation();
   app.innerHTML=`<div class="top">${mobile
     ? `<span class="mobile-brand">${icon('mountain')} 下道点 · 领队</span>`
@@ -177,7 +265,7 @@ function render(){
 function go(next){page=next;render();window.scrollTo(0,0);}
 app.addEventListener('submit',ev=>{
   ev.preventDefault();
-  const f=new FormData(ev.target), mode=ev.target.dataset.form, e=events.find(item=>item.id===activeId);
+  const f=new FormData(ev.target), mode=ev.target.dataset.form, e=visitor||events.find(item=>item.id===activeId);
   const val=k=>String(f.get(k)||'').trim();
   if(mode==='event'){
     if(draft && ((+val('peopleLimit')&&+val('peopleLimit')<metrics(draft).people)||+val('limit')<draft.bookings.length))return notify('车辆或人数上限不能少于已报名数量。');
@@ -191,18 +279,15 @@ app.addEventListener('submit',ev=>{
     events=draft?events.map(item=>item.id===draft.id?updated:item):[...events,updated];
     activeId=updated.id; selected=updated.date;month=selected.slice(0,7);tab='public';save();go('event');notify('活动已保存，可以走查报名页。');
   }
-  if(mode==='join'&&e.status==='published'){
-    if(['name','vehicle','plate'].some(k=>!val(k)))return notify('请补全报名信息。');
-    if(e.bookings.length>=e.limit)return notify('车辆名额已满。');
-    if(e.bookings.some(b=>b.plate===val('plate')))return notify('这辆车已经报名。');
-    const people=Number(val('people'));
-    if(!Number.isInteger(people)||people<1||people>8)return notify('请输入有效人数。');
-    if(e.peopleLimit&&metrics(e).people+people>e.peopleLimit)return notify('活动人数名额已满。');
-    const freeChildren=Number(val('freeChildren')||0);
-    if(!Number.isInteger(freeChildren)||freeChildren<0||freeChildren>=people)return notify('免票儿童人数须少于同行总人数。');
-    const guests=val('guests').split(/[,，、]/).map(x=>x.trim()).filter(Boolean);
-    if(guests.length>=people||new Set([val('name'),...guests]).size!==guests.length+1)return notify('同行者人数或姓名重复，请检查。');
-    e.bookings.push({id:crypto.randomUUID(),name:val('name'),guests,present:[],freeChildren,freeArrived:0,vehicle:val('vehicle'),plate:val('plate'),people,arrived:0,paid:0,at:new Date().toLocaleString('zh-CN',{hour12:false})});save();render();notify('报名成功，已加入本场车单。');
+  if(mode==='join'||mode==='import'){
+    try {
+      const entry=mode==='import'?parseReceipt(e,val('reply')):{
+        name:val('name'),vehicle:val('vehicle'),plate:val('plate'),
+        people:Number(val('people')),freeChildren:Number(val('freeChildren')||0),
+        guests:val('guests').split(/[,，、]/).map(x=>x.trim()).filter(Boolean)
+      };
+      reviewEntry(e,entry,ev.target);
+    } catch(error){ev.target.querySelector('[role=alert]').textContent=error.message;}
   }
   if(mode==='settle'&&e.status==='published'){
     if(!metrics(e).arrived)return notify('请先在现场点名确认实到人数。');
@@ -224,9 +309,15 @@ document.addEventListener('click',ev=>{
   if(d.filter){filter=filter==='all'?'missing':'all';render();}
   if(d.type){profileType=d.type;render();}
   if(d.edit){draft=events.find(e=>e.id===activeId);draftImage=null;go('editor');}
+  if(d.start)app.querySelector('.signup').scrollIntoView({behavior:'smooth'});
   if(d.share){
-    const url=new URL(location.href);url.searchParams.set('activity',activeId);
-    navigator.clipboard.writeText(url.href).then(()=>notify('已复制本地预览链接。'),()=>prompt('复制本地预览链接',url.href));
+    const event=events.find(item=>item.id===activeId);
+    const url=new URL(location.href);
+    url.search='';
+    sharePayload(event).then(payload=>{
+      url.hash='join='+payload;
+      return copyText(url.href,'已复制招募快照。变更后请重新分享。');
+    }).catch(()=>notify('生成链接失败，请使用新版浏览器。'));
   }
   if(d.person){
     const e=events.find(item=>item.id===activeId),b=e.bookings.find(x=>x.id===d.person);
